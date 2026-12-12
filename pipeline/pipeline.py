@@ -1,29 +1,37 @@
 ﻿"""Конвеєр «декодування — перетворення — кодування» для Smart Shelf Unit.
 Запуск з кореня репозиторію: python pipeline/pipeline.py
 Вхід: data/source.mp4
-Вихід: data/reference.mkv, data/out/*.mp4, results/encoding.csv
+Вихід: data/reference.mkv, data/out/*.mp4, results/encoding.csv, results/people.csv
 """
 import csv
 import os
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 import cv2
 
+sys.path.insert(0, "ai")
+from detect import Detector  # noqa: E402
+
 SRC = Path("data/source.mp4")
-REF = Path("data/reference.mkv")  # еталон: перетворені кадри без втрат
+REF = Path("data/reference.mkv")
 OUT = Path("data/out")
 CSV_FILE = Path("results/encoding.csv")
+PEOPLE_CSV = Path("results/people.csv")
 
-# Параметри камери Smart Shelf Unit (відповідно до ЛР 1: 720p, 25 fps)
 WIDTH, HEIGHT, FPS = 1280, 720, 25
-SECONDS = 20  # тривалість фрагмента для порівняння, с
-DEPTH = 24    # біт на піксель нестисненого кадру (BGR)
+SECONDS = 20
+DEPTH = 24
+
+MODEL, THREADS = "float32", 1
+ANALYSIS_FPS = 2
+DETECTOR = Detector(MODEL, THREADS)
+state = {"boxes": [], "rows": []}
 
 os.environ.setdefault("SVT_LOG", "1")
 
-# Алгоритмічні варіанти для 720p @ 25 fps: назва, кодек, цільовий бітрейт
 VARIANTS = [
     ("h264_1000k", "h264", "1000k"),
     ("h264_2000k", "h264", "2000k"),
@@ -33,13 +41,26 @@ VARIANTS = [
 
 
 def process(frame, t):
-    """Перетворення кадру стелажа: виділення зони полиць (ROI) та мітка часу.
-    У ЛР 4 сюди підключається детектор рук/товарів ONNX.
-    """
+    """Перетворення кадру стелажа: ROI, виявлення покупців ONNX та накладання."""
+    if round(t * FPS) % (FPS // ANALYSIS_FPS) == 0:
+        start = time.perf_counter()
+        state["boxes"] = DETECTOR(frame)
+        state["rows"].append(
+            (f"{t:.2f}", len(state["boxes"]), round(1000 * (time.perf_counter() - start)))
+        )
+
     cv2.rectangle(frame, (160, 100), (1120, 640), (0, 220, 0), 2)
+    for y0, x0, y1, x1 in state["boxes"]:
+        cv2.rectangle(
+            frame,
+            (int(x0 * WIDTH), int(y0 * HEIGHT)),
+            (int(x1 * WIDTH), int(y1 * HEIGHT)),
+            (0, 255, 255),
+            2,
+        )
     cv2.putText(
         frame,
-        f"SHELF-01 ROI | {t:6.2f} s",
+        f"SHELF-01 | {t:6.2f} s | people: {len(state['boxes'])}",
         (170, 90),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.8,
@@ -137,6 +158,9 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     CSV_FILE.parent.mkdir(parents=True, exist_ok=True)
     frames = transform()
+    with PEOPLE_CSV.open("w", newline="", encoding="utf-8") as f:
+        csv.writer(f).writerows([("t_s", "people", "frame_ms")] + state["rows"])
+
     duration = frames / FPS
     raw_kbps = WIDTH * HEIGHT * FPS * DEPTH / 1000
     print(f"Еталон: {frames} кадрів, {duration:.1f} с, {WIDTH}x{HEIGHT}, {FPS} кадр/с")
@@ -167,7 +191,7 @@ def main():
         writer = csv.DictWriter(f, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
-    print(f"Результати збережено у {CSV_FILE}")
+    print(f"Результати збережено у {CSV_FILE} та {PEOPLE_CSV}")
 
 
 if __name__ == "__main__":

@@ -1,1 +1,8 @@
-/smart/__pycache__
+.venv/
+__pycache__/
+*.onnx
+data/*.mp4
+data/*.mkv
+data/eval/
+data/out/
+*.db
